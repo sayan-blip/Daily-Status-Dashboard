@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Performance Dashboard</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1"></script>
+<style>
+:root{color-scheme:light;--bg:#f4f5f7;--card:#fff;--ink:#16202e;--line:#e3e6ec}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0f141c;--card:#18202b;--ink:#e8ecf3;--line:#293343}}
+body{margin:0;padding:16px;background:var(--bg);color:var(--ink);font:14px system-ui,sans-serif}
+main{max-width:1300px;margin:auto}h1{font-size:22px;margin:0}h2{font-size:17px;margin:24px 0 10px}h3{font-size:14px;margin:0 0 10px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:6px;padding:6px 10px;max-width:100%}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0}
+.grid{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr))}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;min-width:0}
+.box{position:relative;height:300px}
+</style>
+</head>
+<body>
+<main>
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;align-items:center"><h1>Performance Dashboard</h1><div style="margin-left:auto;font-weight:600">Created by Sayan Roy with ❤️</div></div>
+<div id="status">Loading…</div>
+<div class="bar">
+  <label>From <input type="date" id="from"></label>
+  <label>To <input type="date" id="to"></label>
+  <button id="reset">All dates</button>
+  <button id="refresh">Refresh</button>
+</div>
+<h2>KPI summary</h2><div id="kpis" style="display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(190px,1fr))"></div>
+<h2>Monthly trends (Master Data)</h2><div class="grid" id="monthly"></div>
+<h2>Daily trends (Master Data)</h2><div class="grid" id="daily"></div>
+<h2>Acquisition, subscriptions, consumption and app health</h2><div class="grid" id="extra"></div>
+<h2>Content performance</h2><div class="bar" id="cpick"></div><div class="grid" id="content"></div>
+<h2>Section performance</h2><div class="bar" id="spick"></div><div class="grid" id="section"></div>
+</main>
+<script>
+const ID='12lJDKtAP-jX1ZR705FmqaLCJbekLezNEwh6y88ZyWvE';
+const GIDS={content:'168724164',section:'1292900425',master:'1311096879'};
+const WEB_APP_URL='https://script.google.com/macros/s/AKfycbwebIS4A_NdMJp_9-ZMK5lCo__jxnG40fAFfaAwoyIjrjjVeAK4vh0xws5gaSr4kFvG/exec';
+const TABS=['Content Performance','Section Performance','Master Data'];
+const REFRESH_SECONDS=120;
+const MONTHS=['January','February','March','April','May','June','July','August','September','October','November','December'];
+const COLORS=['#2563eb','#e8590c','#15803d','#9333ea'];
+const $=id=>document.getElementById(id), charts={}, picked={};
+let D=null;
+
+// Loads a tab through a <script> tag, which is not subject to cross-origin (CORS) blocking
+let seq=0;
+function get(gid){
+  const headers=(gid===GIDS.content||gid===GIDS.section)?2:1;
+  return new Promise((resolve,reject)=>{
+    const cb='sheetCb'+(++seq), tag=document.createElement('script');
+    const done=()=>{clearTimeout(timer);tag.remove();window[cb]=()=>{}};
+    const fail=()=>{done();reject(new Error('Google Sheet not reachable'))};
+    const timer=setTimeout(fail,20000);
+    window[cb]=res=>{
+      done();
+      if(res.status==='error')return reject(new Error('Google Sheet refused the request'));
+      const labels=res.table.cols.map(c=>c.label||'');
+      const data=res.table.rows.map(r=>r.c.map(c=>c?String(c.f??c.v??''):''));
+      if(headers===1)return resolve([labels,...data]);
+      const parts=labels.map(l=>l.trim().match(/^([\s\S]*?)\s*(Rank|Title|title|sectionName|Type|Total views|Video type \(views\)|Total clicks|Clicks|Count)$/)||['',l,'']);
+      resolve([parts.map(p=>p[1]),parts.map(p=>p[2]),...data]);
+    };
+    tag.onerror=fail;
+    tag.src=`https://docs.google.com/spreadsheets/d/${ID}/gviz/tq?gid=${gid}&headers=${headers}&tqx=out:json;responseHandler:${cb}&t=${Date.now()}`;
+    document.head.append(tag);
+  });
+}
+// Reads all tabs from the Apps Script web app; falls back to reading the sheet directly
+let source='';
+function webApp(){
+  return new Promise((resolve,reject)=>{
+    const cb='appCb'+Date.now(), tag=document.createElement('script');
+    const done=()=>{clearTimeout(timer);tag.remove();window[cb]=()=>{}};
+    const fail=()=>{done();reject(new Error('web app not usable'))};
+    const timer=setTimeout(fail,20000);
+    window[cb]=res=>{
+      if(!res||!res.tabs||!TABS.every(n=>res.tabs[n]))return fail();
+      done();resolve(TABS.map(n=>res.tabs[n]));
+    };
+    tag.onerror=fail;
+    tag.src=`${WEB_APP_URL}?callback=${cb}&t=${Date.now()}`;
+    document.head.append(tag);
+  });
+}
+async function getAll(){
+  try{const d=await webApp();source='web app';return d}
+  catch(e){source='sheet link';return Promise.all([GIDS.content,GIDS.section,GIDS.master].map(get))}
+}
+const num=s=>{const v=String(s??'').replace(/[$,%\s]/g,'');return v===''||isNaN(v)?null:Number(v)};
+const iso=s=>{const m=String(s||'').trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);return m?`${m[3]}-${m[1].padStart(2,'0')}-${m[2].padStart(2,'0')}`:null};
+const records=rows=>{const h=rows[0].map(x=>x.trim());return rows.slice(1).map(r=>Object.fromEntries(h.map((k,i)=>[k,(r[i]||'').trim()])))};
+
+// Finds every side-by-side "title + number" block, so newly added weeks are picked up
+function blocks(rows){
+  const [top,head]=rows, out=[];
+  head.forEach((h,i)=>{
+    if(!/^(title|sectionname)$/i.test(h.trim()))return;
+    let v=i+1; while(v<i+4&&!/views$|clicks|^count$/i.test((head[v]||'').trim()))v++;
+    const kind=(head[v]||'').trim().toLowerCase().replace('total ','');
+    let label=(head[i-1]||'').trim()=='Rank'?top[i-1]:top[i];
+    if(!label||label.trim()=='Date')label=top[i+1];
+    const items=rows.slice(2).map(r=>[(r[i]||'').trim().replace(/âœ¨/g,'✨'),num(r[v])]).filter(x=>x[0]&&x[1]!==null);
+    if(items.length)out.push({kind,label:(label||'Unlabelled').replace(/\s+/g,' ').trim(),items});
+  });
+  return out;
+}
+
+function draw(parent,id,title,type,labels,sets,horizontal){
+  if(!charts[id]){
+    const card=document.createElement('div');card.className='card';
+    card.innerHTML=`<h3>${title}</h3><div class="box"><canvas></canvas></div>`;
+    $(parent).append(card);
+    charts[id]=new Chart(card.querySelector('canvas'),{type,data:{},options:{maintainAspectRatio:false,animation:false,
+      indexAxis:horizontal?'y':'x',interaction:{mode:'index',intersect:false,axis:horizontal?'y':'x'},plugins:{legend:{display:sets.length>1}}}});
+  }
+  charts[id].data={labels,datasets:sets.map(([label,data],i)=>({label,data,backgroundColor:COLORS[i],borderColor:COLORS[i],borderWidth:2,pointRadius:0}))};
+  charts[id].update();
+}
+
+const sum=(a,k)=>a.reduce((s,r)=>s+(num(r[k])||0),0);
+// ===== Requested KPI cards and charts =====
+const CRASH_TARGET=99.5; // change to your crash-free target (%)
+const known=(a,k)=>a.map(r=>num(r[k])).filter(v=>v!==null);
+const total=(a,k)=>known(a,k).length?known(a,k).reduce((x,y)=>x+y,0):null;
+const mean=(a,k)=>known(a,k).length?total(a,k)/known(a,k).length:null;
+const latest=(a,k)=>known(a,k).at(-1)??null;
+const perHead=(a,k)=>{const v=a.filter(r=>num(r['Total Revenue'])!==null&&num(r[k]));return v.length?total(v,'Total Revenue')/total(v,k):null};
+const KPI=[
+ ['Active Subscribers',a=>latest(a,'Active Subscriber'),'Active Subscriber'],
+ ['Average DAU',a=>mean(a,'DAU'),'DAU'],
+ ['MAU (latest)',a=>latest(a,'MAU'),'MAU'],
+ ['Watch Time (hours)',a=>total(a,'Watch Time (Hours)'),'Watch Time (Hours)']
+];
+function spark(days,label,key){
+  const v=label.startsWith('ARP')?days.map(r=>perHead([r],label.startsWith('ARPPU')?'Active Subscriber':'DAU')).filter(x=>x!==null):known(days,key);
+  if(v.length<2)return '<div style="height:30px"></div>';
+  const lo=Math.min(...v),span=Math.max(...v)-lo||1;
+  return `<svg viewBox="0 0 100 30" preserveAspectRatio="none" style="width:100%;height:30px"><polyline fill="none" stroke="#2563eb" stroke-width="1.5" vector-effect="non-scaling-stroke" points="${v.map((x,i)=>`${i*100/(v.length-1)},${28-(x-lo)/span*26}`).join(' ')}"/></svg>`;
+}
+function kpis(days){
+  const i=days.length?D.days.indexOf(days[0]):0, n=days.length;
+  let cur=days, prev=i>=n?D.days.slice(i-n,i):null, what=`previous ${n} days`;
+  if(!prev){cur=days.slice(-7);prev=days.slice(-14,-7);what='prior 7 days (last 7 days)'}
+  $('kpis').innerHTML=KPI.map(([label,f,key,dec=0,pre='',low=false])=>{
+    const v=f(days),a=f(cur),b=f(prev);
+    let note='No earlier value to compare';
+    if(a!==null&&b){const c=(a-b)/b*100;note=`<b style="color:${(c>=0)!==low?'#16a34a':'#dc2626'}">${c>=0?'▲':'▼'} ${Math.abs(c).toFixed(1)}%</b> vs ${what}`}
+    return `<div class="card"><div>${label}</div><div style="font-size:22px;font-weight:700">${v===null?'–':pre+v.toLocaleString('en-US',{maximumFractionDigits:dec})}</div>${spark(days,label,key)}<small>${note}</small></div>`;
+  }).join('');
+}
+function chart(id,title,type,labels,datasets,options={}){
+  if(!charts[id]){
+    const card=document.createElement('div');card.className='card';
+    card.innerHTML=`<h3>${title}</h3><div class="box"><canvas></canvas></div>`;
+    $('extra').append(card);
+    charts[id]=new Chart(card.querySelector('canvas'),{type,data:{},options:{maintainAspectRatio:false,animation:false,...options}});
+  }
+  charts[id].data={labels,datasets};charts[id].update();
+}
+const set=(label,data,color,more={})=>({label,data,backgroundColor:color,borderColor:color,borderWidth:2,pointRadius:0,spanGaps:true,...more});
+const dual={scales:{y:{position:'left'},y1:{position:'right',grid:{drawOnChartArea:false}}}};
+function extra(days){
+  kpis(days);
+  const L=days.map(r=>r.d.slice(5)), col=k=>days.map(r=>num(r[k]));
+  const line=(k,c,l=k)=>set(l,col(k),c);
+  chart('x1','Funnel: Install → Register → New Subscriptions','bar',['Install','Register','New Subscriptions'],[set('Users',['Install','Register','New Subscriptions'].map(k=>total(days,k)),['#2563eb','#60a5fa','#93c5fd'])],{indexAxis:'y',plugins:{legend:{display:false}}});
+  chart('x2','Registration conversion rate, Login and Logout','line',L,[line('Registration Conversion Rate','#2563eb','Conversion rate (%)'),set('Login',col('Login'),'#15803d',{yAxisID:'y1'}),set('Logout',col('Logout'),'#e8590c',{yAxisID:'y1'})],dual);
+  chart('x3','DAU, WAU and MAU','line',L,[line('DAU','#2563eb'),set('WAU',col('WAU'),'#e8590c',{pointRadius:3}),set('MAU',col('MAU'),'#15803d',{pointRadius:4})]);
+  const mau={};D.days.forEach(r=>{if(num(r.MAU))mau[r.d.slice(0,7)]=num(r.MAU)});
+  chart('x4','Stickiness: DAU ÷ MAU (%)','line',L,[set('Stickiness %',days.map(r=>mau[r.d.slice(0,7)]&&num(r.DAU)?+(num(r.DAU)/mau[r.d.slice(0,7)]*100).toFixed(2):null),'#9333ea')]);
+  chart('x5','Sessions with Viewed Minutes','bar',L,[set('Viewed Minutes',col('Viewed Minutes'),'#e8590c',{type:'line',yAxisID:'y1'}),set('Sessions',col('Sessions'),'#2563eb')],dual);
+  chart('x6','New and Returning Subscriptions (stacked)','bar',L,[line('New Subscriptions','#2563eb'),line('Returning Subscriptions','#e8590c')],{scales:{x:{stacked:true},y:{stacked:true}}});
+  // Waterfall: opening is the day before the range (or its first day)
+  const i=days.length?D.days.indexOf(days[0]):-1, open=i>0?D.days[i-1]:days[0], flow=i>0?days:days.slice(1);
+  const o=open?num(open['Active Subscriber']):null, c=latest(days,'Active Subscriber');
+  if(o!==null&&c!==null){
+    const nw=total(flow,'New Subscriptions')||0, rt=total(flow,'Returning Subscriptions')||0, ch=total(flow,'Churn')||0;
+    const a=o+nw,b=a+rt,e=b-ch;
+    chart('x7','Waterfall: subscriber movement','bar',['Opening','New','Returning','Churned','Unexplained','Closing'],[set('Subscribers',[[0,o],[o,a],[a,b],[b,e],[e,c],[0,c]],['#64748b','#16a34a','#4ade80','#dc2626','#f59e0b','#2563eb'])],{plugins:{legend:{display:false}}});
+  }
+  const g=col('Churn Growth Percentage');
+  chart('x9','Churn Growth Percentage','bar',L,[set('Churn growth %',g,g.map(v=>v>0?'#dc2626':'#16a34a'))]);
+  chart('x10','Watch Time (Hours) and Growth','bar',L,[set('Growth %',col('Watch Time Growth'),'#e8590c',{type:'line',yAxisID:'y1'}),set('Watch Time (Hours)',col('Watch Time (Hours)'),'#2563eb')],dual);
+  const cf=mean(days,'Crash Free Rate');
+  if(cf!==null)chart('x11','Crash Free Rate vs target (bullet)','bar',['Crash free %'],[set('Target '+CRASH_TARGET+'%',[[CRASH_TARGET-.03,CRASH_TARGET+.03]],'#dc2626',{grouped:false,order:0,barPercentage:.9}),set('Actual average',[+cf.toFixed(2)],'#2563eb',{grouped:false,order:1,barPercentage:.45})],{indexAxis:'y',scales:{x:{min:95,max:100}}});
+}
+function renderTrends(){
+  const from=$('from').value,to=$('to').value;
+  const days=D.days.filter(r=>r.d>=from&&r.d<=to);
+  const months=[];
+  MONTHS.forEach((m,i)=>{
+    const key=`${D.year}-${String(i+1).padStart(2,'0')}`;
+    if(key<from.slice(0,7)||key>to.slice(0,7))return;
+    const own=days.filter(r=>r.d.startsWith(key));
+    if(own.length)months.push([m.slice(0,3),own]);
+  });
+  const ml=months.map(x=>x[0]), mv=(k)=>[k,months.map(x=>sum(x[1],k))];
+  draw('monthly','m1','Installs, uninstalls, registrations','bar',ml,[mv('Install'),mv('Uninstall'),mv('Register')]);
+  draw('monthly','m2','Subscriptions and churn','bar',ml,[mv('New Subscriptions'),mv('Returning Subscriptions'),mv('Churn')]);
+  draw('monthly','m3','Watch time (hours)','bar',ml,[mv('Watch Time (Hours)')]);
+  draw('monthly','m4','Video views','bar',ml,[mv('Video Views')]);
+  const dl=days.map(r=>r.d.slice(5)), dv=k=>[k,days.map(r=>num(r[k]))];
+  draw('daily','d1','Installs vs uninstalls','line',dl,[dv('Install'),dv('Uninstall')]);
+  draw('daily','d2','Daily active users','line',dl,[dv('DAU')]);
+  draw('daily','d3','Active subscribers','line',dl,[dv('Active Subscriber')]);
+  draw('daily','d4','New subscriptions vs churn','bar',dl,[dv('New Subscriptions'),dv('Churn')]);
+  draw('daily','d6','Watch time (hours)','line',dl,[dv('Watch Time (Hours)')]);
+  draw('daily','d7','Video views','line',dl,[dv('Video Views')]);
+  draw('daily','d8','Crash-free rate (%)','line',dl,[dv('Crash Free Rate'),['Target',days.map(()=>CRASH_TARGET)]]);
+  const q=['1%','25%','50%','75%','100%'];
+  draw('daily','d9','Video completion funnel','bar',q,[['Views',q.map(k=>sum(days,'Completion Rate '+k))]],true);
+  extra(days);
+}
+
+// One period dropdown and one top-10 chart per data type
+function renderBlocks(list,pickId,gridId,names){
+  Object.entries(names).forEach(([kind,title])=>{
+    const set=list.filter(b=>b.kind==kind||(kind=='clicks'&&b.kind=='clicks'));
+    if(!set.length)return;
+    let s=$('sel-'+gridId+kind);
+    if(!s){
+      const l=document.createElement('label');l.textContent=title+' period ';
+      s=document.createElement('select');s.id='sel-'+gridId+kind;
+      s.onchange=()=>{picked[s.id]=s.value;renderBlocks(list=D[gridId],pickId,gridId,names)};
+      l.append(s);$(pickId).append(l);
+    }
+    s.replaceChildren(...set.map(b=>new Option(b.label,b.label)));
+    const b=set.find(x=>x.label==picked[s.id])||set[0];s.value=b.label;
+    const total={};b.items.forEach(([n,v])=>total[n]=(total[n]||0)+v);
+    const top=Object.entries(total).sort((x,y)=>y[1]-x[1]).slice(0,10);
+    draw(gridId,gridId+kind,'Top 10: '+title,'bar',top.map(x=>x[0].length>38?x[0].slice(0,37)+'…':x[0]),[[title,top.map(x=>x[1])]],true);
+  });
+}
+
+function renderAll(){
+  renderTrends();
+  renderBlocks(D.content,'cpick','content',{views:'BrightCove views',clicks:'Title clicks',count:'Title counts'});
+  renderBlocks(D.section,'spick','section',{count:'Section counts'});
+}
+function allDates(){$('from').value=D.days[0].d;$('to').value=D.days.at(-1).d}
+
+async function load(){
+  try{
+    const [content,section,master]=await getAll();
+    const days=records(master).map(r=>({...r,d:iso(r.Date)})).filter(r=>r.d&&(r.Install||r.DAU)).sort((a,b)=>a.d.localeCompare(b.d));
+    if(!days.length)throw new Error('no daily rows in Master Data');
+    const follow=!D||$('to').value==D.days.at(-1).d;
+    D={days,content:blocks(content),section:blocks(section),year:days.at(-1).d.slice(0,4)};
+    if(!$('from').value)allDates(); else if(follow)$('to').value=days.at(-1).d;
+    renderAll();
+    $('status').textContent=`Daily data up to ${days.at(-1).d} · source: ${source} · checked ${new Date().toLocaleTimeString()}`;
+  }catch(e){$('status').textContent='Charts could not load: '+e.message+'. Open this page in a normal browser (not a file preview) and check that link sharing is on.'}
+}
+$('from').onchange=$('to').onchange=()=>D&&renderTrends();
+$('reset').onclick=()=>{if(D){allDates();renderTrends()}};
+$('refresh').onclick=load;
+if(matchMedia('(prefers-color-scheme: dark)').matches){Chart.defaults.color='#97a3b6';Chart.defaults.borderColor='#293343'}
+load();
+setInterval(load,REFRESH_SECONDS*1000);
+</script>
+</body>
+</html>
